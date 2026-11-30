@@ -76,6 +76,15 @@ The auth stub is not needed: tests sign tokens with a generated RSA key and the 
 pytest
 ```
 
+### Coverage
+
+Needs `pytest-cov` (`pip install pytest-cov`). Coverage is opt-in so plain `pytest` stays fast; settings are in `.coveragerc`.
+
+```bash
+pytest --cov                    # per-file summary with missing lines
+pytest --cov --cov-report=html  # browsable report at htmlcov/index.html
+```
+
 ## Configuration (environment variables)
 
 | Variable | Purpose |
