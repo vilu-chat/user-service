@@ -1,3 +1,9 @@
+import threading
+import uuid
+from datetime import datetime
+
+import pytest
+
 from tests.conftest import ANNA, BOB
 
 ME = "/api/v1/users/me"
@@ -34,14 +40,17 @@ def test_get_and_patch_me_return_403_account_deleted(client, as_user):
     assert_account_deleted(client.patch(ME, json={"bio": "back?"}, headers=as_user(ANNA)))
 
 
-def test_delete_writes_one_user_deleted_row(client, as_user, outbox):
+def test_delete_writes_one_user_deleted_row(client, as_user, db_user, outbox):
     make_user(client, as_user)
     client.delete(ME, headers=as_user(ANNA))
 
     (event,) = outbox()
     assert event.event_type == "user.deleted"
     assert str(event.aggregate_id) == str(ANNA)
-    assert event.payload == {"user_id": str(ANNA)}
+    assert isinstance(event.event_id, uuid.UUID)
+    assert set(event.payload) == {"user_id", "deleted_at"}  # no personal data
+    assert event.payload["user_id"] == str(ANNA)
+    assert datetime.fromisoformat(event.payload["deleted_at"]) == db_user(ANNA).deleted_at
     assert event.published_at is None
 
 
@@ -94,3 +103,62 @@ def test_delete_without_a_profile_creates_a_deleted_row_that_stays_deleted(clien
 
 def test_delete_requires_auth(client):
     assert client.delete(ME).status_code == 401
+
+
+@pytest.mark.parametrize("has_profile", [True, False])
+def test_concurrent_deletes_write_one_event(app, client, as_user, db_user, outbox, monkeypatch, has_profile):
+    from app.repositories import user_repo
+
+    if has_profile:
+        make_user(client, as_user)
+    # Hold both requests until each has seen a not-yet-deleted account, so only the row lock separates them.
+    barrier = threading.Barrier(2, timeout=10)
+    real_lock = user_repo.lock
+
+    def lock_together(user_id):
+        barrier.wait()
+        return real_lock(user_id)
+
+    monkeypatch.setattr(user_repo, "lock", lock_together)
+    headers = as_user(ANNA)
+    statuses = []
+
+    def delete():
+        statuses.append(app.test_client().delete(ME, headers=headers).status_code)
+
+    threads = [threading.Thread(target=delete) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert statuses == [204, 204]
+    assert len(outbox("user.deleted")) == 1
+    assert db_user(ANNA).deleted_at is not None
+
+
+def test_failed_delete_leaves_the_account_and_no_outbox_row(client, as_user, db_user, outbox, monkeypatch):
+    from app.repositories import outbox_repo
+
+    make_user(client, as_user)
+    real_add = outbox_repo.add
+
+    def add_then_fail(event):
+        real_add(event)  # the row is flushed, so only the rollback can remove it
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(outbox_repo, "add", add_then_fail)
+    assert client.delete(ME, headers=as_user(ANNA)).status_code == 500
+
+    assert db_user(ANNA).deleted_at is None
+    assert outbox() == []
+
+
+def test_every_outbox_row_gets_its_own_event_id(client, as_user, outbox):
+    make_user(client, as_user)
+    client.patch(ME, json={"display_name": "Anna A"}, headers=as_user(ANNA))
+    client.delete(ME, headers=as_user(ANNA))
+
+    events = outbox()
+    assert [e.event_type for e in events] == ["user.updated", "user.deleted"]
+    assert len({e.event_id for e in events}) == 2

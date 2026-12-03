@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.extensions import db
@@ -45,6 +47,8 @@ class OutboxEvent(db.Model):  # same shape in both services
     )
 
     id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    # The id consumers deduplicate on. Set when the row is written, so a republished event keeps it.
+    event_id = db.Column(db.Uuid, nullable=False, unique=True, default=uuid.uuid4)
     aggregate_id = db.Column(db.Uuid, nullable=False)
     event_type = db.Column(db.String(50), nullable=False)
     payload = db.Column(JSONB, nullable=False)

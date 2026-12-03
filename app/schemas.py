@@ -82,3 +82,4 @@ class UserUpdatedDataSchema(Schema):
 
 class UserDeletedDataSchema(Schema):
     user_id = fields.UUID(required=True)
+    deleted_at = fields.DateTime(required=True)

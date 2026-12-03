@@ -107,16 +107,22 @@ def update_me(user_id: uuid.UUID, name_claim, data: dict, username_claim=None) -
 
 
 def delete_me(user_id: uuid.UUID, name_claim=None, username_claim=None) -> None:
-    """Soft delete. Idempotent: deleting an already deleted account changes nothing."""
+    """Soft delete. Idempotent: deleting an already deleted account changes nothing.
+
+    deleted_at and the user.deleted outbox row are committed together, and only once per account.
+    """
     # A caller who never used the service gets a row first, so the deletion sticks and
     # lazy provisioning cannot create a fresh profile for them later.
-    user = _provision(user_id, name_claim, username_claim)
+    _provision(user_id, name_claim, username_claim)
+    # Concurrent deletes queue up on the row lock; the later one then sees deleted_at.
+    user = user_repo.lock(user_id)
     if user.deleted_at is not None:
+        db.session.rollback()  # nothing to change; release the lock
         return
     sync_username(user, username_claim)
 
     user.deleted_at = datetime.now(timezone.utc)
-    payload = UserDeletedDataSchema().dump({"user_id": user.id})
+    payload = UserDeletedDataSchema().dump({"user_id": user.id, "deleted_at": user.deleted_at})
     outbox_repo.add(OutboxEvent(aggregate_id=user.id, event_type="user.deleted", payload=payload))
     db.session.commit()
 
