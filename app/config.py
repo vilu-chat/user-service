@@ -31,6 +31,10 @@ class Config:
             if origin.strip()
         ]
 
+        # RabbitMQ. Only the relay needs it: the web app never connects, so it starts and serves without it.
+        self.RABBITMQ_URL = os.environ.get("RABBITMQ_URL", "")
+        self.RELAY_POLL_INTERVAL_SECONDS = float(os.environ.get("RELAY_POLL_INTERVAL_SECONDS", "1"))
+
         # flask-smorest: OpenAPI spec at /openapi.json, Swagger UI at /docs
         self.API_TITLE = "User Service"
         self.API_VERSION = "v1"

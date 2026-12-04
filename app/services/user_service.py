@@ -12,6 +12,7 @@ from app.schemas import UserDeletedDataSchema, UserUpdatedDataSchema
 
 logger = logging.getLogger(__name__)
 
+USER_DELETED = "user.deleted"
 DEFAULT_DISPLAY_NAME = "User"
 DISPLAY_NAME_MAX = 64
 
@@ -122,9 +123,28 @@ def delete_me(user_id: uuid.UUID, name_claim=None, username_claim=None) -> None:
     sync_username(user, username_claim)
 
     user.deleted_at = datetime.now(timezone.utc)
-    payload = UserDeletedDataSchema().dump({"user_id": user.id, "deleted_at": user.deleted_at})
-    outbox_repo.add(OutboxEvent(aggregate_id=user.id, event_type="user.deleted", payload=payload))
+    _add_deleted_event(user)
     db.session.commit()
+
+
+def _add_deleted_event(user: User) -> None:
+    deleted_at = user.deleted_at.astimezone(timezone.utc)  # a value read back has the database's time zone
+    payload = UserDeletedDataSchema().dump({"user_id": user.id, "deleted_at": deleted_at})
+    outbox_repo.add(OutboxEvent(aggregate_id=user.id, event_type=USER_DELETED, payload=payload))
+
+
+def backfill_deleted_events() -> int:
+    """Write user.deleted for deleted accounts that have no such row. Safe to repeat. Returns the number written."""
+    written = 0
+    for user_id in user_repo.deleted_ids_without_event(USER_DELETED):
+        user = user_repo.lock(user_id)  # the same lock as delete_me, so a second run cannot write a duplicate
+        if outbox_repo.exists(user_id, USER_DELETED):
+            db.session.rollback()
+            continue
+        _add_deleted_event(user)
+        db.session.commit()
+        written += 1
+    return written
 
 
 def get_public(user_id: uuid.UUID) -> User:
