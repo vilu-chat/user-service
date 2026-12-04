@@ -85,6 +85,8 @@ pytest --cov                    # per-file summary with missing lines
 pytest --cov --cov-report=html  # browsable report at htmlcov/index.html
 ```
 
+The report for `main` is published by CI to <https://vilu-chat.github.io/user-service/>.
+
 ## Configuration (environment variables)
 
 | Variable | Purpose |
