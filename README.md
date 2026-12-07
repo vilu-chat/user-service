@@ -51,7 +51,27 @@ recreates or revives it. Errors use the flask-smorest format (`code`, `status`, 
 `error_code`.
 
 Outbox rows (same transaction as the change, `aggregate_id` = the user id): `user.updated` with
-`{user_id, display_name}` when the display name actually changes, and `user.deleted` with `{user_id}`.
+`{user_id, display_name}` when the display name actually changes, and `user.deleted` with
+`{user_id, deleted_at}`, once per account.
+
+## Relay and backfill
+
+The relay publishes waiting `user.deleted` rows to the RabbitMQ exchange `chat.events`; `user.updated` rows are
+not published. It is a separate process from the same image, and exactly one must run:
+
+```bash
+python -m app.events.relay       # compose: the user-service-relay service
+```
+
+A row is marked published only when the broker confirms that a queue took it, so until a consumer has declared its
+queue the relay logs a warning and retries. It also retries while RabbitMQ or the database is unavailable. The web
+app itself never connects to RabbitMQ.
+
+Accounts deleted before the outbox existed have no row. This writes the missing ones and is safe to repeat:
+
+```bash
+docker compose exec user-service python -m app.events.backfill    # from vilu-chat/
+```
 
 ## Run outside Docker (Python 3.12)
 
@@ -76,6 +96,15 @@ The auth stub is not needed: tests sign tokens with a generated RSA key and the 
 pytest
 ```
 
+Some relay tests also need RabbitMQ and are skipped unless `TEST_RABBITMQ_URL` is set. They delete the exchange, so
+they use their own virtual host. Create it once, from `vilu-chat/`:
+
+```bash
+docker compose up -d --wait rabbitmq
+docker compose exec rabbitmq rabbitmqctl add_vhost user_service_test
+docker compose exec rabbitmq rabbitmqctl set_permissions -p user_service_test vilu_chat '.*' '.*' '.*'
+```
+
 ### Coverage
 
 Needs `pytest-cov` (`pip install pytest-cov`). Coverage is opt-in so plain `pytest` stays fast; settings are in `.coveragerc`.
@@ -96,7 +125,10 @@ The report for `main` is published by CI to <https://vilu-chat.github.io/user-se
 | `KEYCLOAK_JWKS_URL` | Where the signing keys are fetched |
 | `KEYCLOAK_AUDIENCE` | Expected `aud` |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional, per worker; default 3 and 2 |
+| `RABBITMQ_URL` | Relay only |
+| `RELAY_POLL_INTERVAL_SECONDS` | Optional; default 1 |
 | `TEST_DATABASE_URL` | Tests only |
+| `TEST_RABBITMQ_URL` | Tests only, optional |
 
 ## Migrations
 

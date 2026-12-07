@@ -3,11 +3,28 @@ import uuid
 from sqlalchemy import select
 
 from app.extensions import db
-from app.models import User
+from app.models import OutboxEvent, User
 
 
 def get_by_id(user_id: uuid.UUID) -> User | None:
     return db.session.get(User, user_id)
+
+
+def lock(user_id: uuid.UUID) -> User:
+    """SELECT ... FOR UPDATE on one existing row, re-reading it even if the session already has it."""
+    return db.session.get_one(User, user_id, with_for_update=True, populate_existing=True)
+
+
+def deleted_ids_without_event(event_type: str) -> list[uuid.UUID]:
+    """Deleted users that have no outbox row of this type."""
+    has_event = select(OutboxEvent.id).where(
+        OutboxEvent.aggregate_id == User.id, OutboxEvent.event_type == event_type
+    )
+    return list(
+        db.session.scalars(
+            select(User.id).where(User.deleted_at.is_not(None), ~has_event.exists()).order_by(User.deleted_at, User.id)
+        )
+    )
 
 
 def get_many_active(user_ids: list[uuid.UUID]) -> list[User]:

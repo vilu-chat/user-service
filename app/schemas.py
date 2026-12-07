@@ -82,3 +82,12 @@ class UserUpdatedDataSchema(Schema):
 
 class UserDeletedDataSchema(Schema):
     user_id = fields.UUID(required=True)
+    deleted_at = fields.DateTime(required=True)
+
+
+class EventEnvelopeSchema(Schema):  # what is published to RabbitMQ (docs/events.md)
+    id = fields.UUID(required=True)
+    type = fields.String(required=True)
+    version = fields.Integer(required=True)
+    occurred_at = fields.DateTime(required=True)
+    data = fields.Dict(required=True)
