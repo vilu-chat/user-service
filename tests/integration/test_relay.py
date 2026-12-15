@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.events.relay import EXCHANGE, Relay
 from app.repositories import outbox_repo
-from tests.conftest import ANNA
+from tests.conftest import ANNA, BOB
 
 ME = "/api/v1/users/me"
 QUEUE = "test.user-events"
@@ -96,6 +96,28 @@ def test_event_waits_for_a_queue_and_is_then_published(client, as_user, outbox, 
     assert message["id"] == str(event.event_id)
     assert (message["type"], message["version"]) == ("user.deleted", 1)
     assert message["data"] == event.payload
+
+
+def test_relation_events_are_dropped_while_user_deleted_keeps_waiting(
+    client, as_user, make_user, outbox, channel, rabbitmq_url, run_relay
+):
+    make_user(BOB, username="bob")
+    client.put(f"/api/v1/users/me/relations/{BOB}", headers=as_user(ANNA))  # relation.requested
+    client.delete(ME, headers=as_user(ANNA))  # user.deleted, behind it in the outbox
+    channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)  # no queue is bound
+    thread = run_relay(rabbitmq_url)
+
+    assert wait_until(lambda: outbox("relation.requested")[0].published_at is not None)
+    time.sleep(0.5)
+    assert thread.is_alive()
+    assert outbox("user.deleted")[0].published_at is None  # still waiting for a queue
+
+    channel.queue_declare(QUEUE, durable=True, arguments={"x-queue-type": "quorum"})
+    channel.queue_bind(QUEUE, EXCHANGE, "user.deleted")
+    assert wait_until(lambda: outbox("user.deleted")[0].published_at is not None)
+    method, _, body = channel.basic_get(QUEUE, auto_ack=True)
+    assert method.routing_key == "user.deleted"
+    assert method.message_count == 0  # the relation event was never queued
 
 
 @pytest.mark.parametrize("url", [UNREACHABLE, UNRESOLVABLE], ids=["refused", "unknown-host"])

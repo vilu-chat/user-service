@@ -1,4 +1,4 @@
-from marshmallow import Schema, fields, pre_load, validate
+from marshmallow import Schema, ValidationError, fields, pre_load, validate
 
 
 class UserSchema(Schema):
@@ -18,9 +18,14 @@ class UserMeSchema(UserSchema):
     created_at = fields.DateTime(dump_only=True)
 
 
+def _first_and_last_name(value: str) -> None:
+    if len(value.split()) < 2:
+        raise ValidationError("Enter a first and last name.")
+
+
 class UserUpdateSchema(Schema):
     # PATCH: no load_default, so only the fields the client sent are applied
-    display_name = fields.String(validate=validate.Length(min=1, max=64))
+    display_name = fields.String(validate=[validate.Length(min=1, max=64), _first_and_last_name])
     bio = fields.String(allow_none=True, validate=validate.Length(max=500))
     status_text = fields.String(allow_none=True, validate=validate.Length(max=140))
     locale = fields.String(allow_none=True, validate=validate.Length(max=10))
@@ -83,6 +88,24 @@ class UserUpdatedDataSchema(Schema):
 class UserDeletedDataSchema(Schema):
     user_id = fields.UUID(required=True)
     deleted_at = fields.DateTime(required=True)
+
+
+class RelationRequestedDataSchema(Schema):
+    from_user_id = fields.UUID(required=True)
+    from_display_name = fields.String(required=True)
+    from_username = fields.String(allow_none=True)
+    recipient_user_ids = fields.List(fields.UUID(), required=True)  # the user who received the request
+
+
+class RelationAcceptedDataSchema(Schema):
+    by_user_id = fields.UUID(required=True)  # who accepted
+    by_display_name = fields.String(required=True)
+    by_username = fields.String(allow_none=True)
+    recipient_user_ids = fields.List(fields.UUID(), required=True)  # the user who sent the request
+
+
+class KeycloakDeleteRequestedDataSchema(Schema):
+    user_id = fields.UUID(required=True)
 
 
 class EventEnvelopeSchema(Schema):  # what is published to RabbitMQ (docs/events.md)

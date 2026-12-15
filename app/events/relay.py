@@ -1,4 +1,4 @@
-"""Outbox relay: publishes waiting outbox rows to RabbitMQ.
+"""Outbox relay: publishes waiting outbox rows to RabbitMQ and deletes deleted accounts' users in Keycloak.
 
 Run exactly one, from the same image as the web app: `python -m app.events.relay`.
 """
@@ -13,6 +13,8 @@ from pika.exceptions import AMQPError, NackError, UnroutableError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
+from app.extensions import db
+from app.keycloak_admin import KeycloakError
 from app.services import outbox_service
 
 EXCHANGE = "chat.events"
@@ -47,6 +49,7 @@ class Relay:
                     with self._app.app_context():  # a fresh database session for every pass
                         while not self._stopping and outbox_service.publish_next(self._publish):
                             failures = 0
+                        self._delete_waiting_users_in_keycloak()
                     failures = 0
                     self._wait(self._poll_interval)
                     continue
@@ -61,6 +64,18 @@ class Relay:
                 self._wait(min(2 ** min(failures - 1, 10), self._max_backoff))
         finally:
             self._disconnect()
+
+    def _delete_waiting_users_in_keycloak(self) -> None:
+        """A Keycloak outage is only logged, so it never holds up publishing to RabbitMQ."""
+        client = self._app.extensions["keycloak_admin"]
+        if client is None:
+            return
+        try:
+            while not self._stopping and outbox_service.delete_next_user_in_keycloak(client):
+                pass
+        except KeycloakError as error:
+            logger.warning("Keycloak did not delete a user; it will be retried: %s", error)
+            db.session.rollback()
 
     def _connect(self) -> None:
         if self._channel is not None and self._channel.is_open:
@@ -81,7 +96,8 @@ class Relay:
                 logger.debug("Closing the RabbitMQ connection failed", exc_info=True)
 
     def _publish(self, message: dict) -> None:
-        """Raises unless the broker confirms that a queue took the message."""
+        """Raises unless the broker confirms the message. Unless the type may be dropped when no queue is
+        bound (real-time events), the confirm also means that a queue took it."""
         self._channel.basic_publish(
             exchange=EXCHANGE,
             routing_key=message["type"],
@@ -92,7 +108,7 @@ class Relay:
                 message_id=message["id"],
                 type=message["type"],
             ),
-            mandatory=True,
+            mandatory=message["type"] not in outbox_service.DROP_WHEN_UNROUTABLE,
         )
         logger.info("Published %s %s", message["type"], message["id"])
 

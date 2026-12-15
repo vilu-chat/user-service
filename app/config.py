@@ -23,6 +23,13 @@ class Config:
         self.KEYCLOAK_JWKS_URL = _required("KEYCLOAK_JWKS_URL")
         self.KEYCLOAK_AUDIENCE = _required("KEYCLOAK_AUDIENCE")
 
+        # Service account that renames and deletes users in Keycloak: all four settings, or none.
+        # KEYCLOAK_BASE_URL is the in-cluster address, for example http://keycloak:8080.
+        self.KEYCLOAK_BASE_URL = os.environ.get("KEYCLOAK_BASE_URL", "").rstrip("/")
+        self.KEYCLOAK_REALM = os.environ.get("KEYCLOAK_REALM", "")
+        self.KEYCLOAK_ADMIN_CLIENT_ID = os.environ.get("KEYCLOAK_ADMIN_CLIENT_ID", "")
+        self.KEYCLOAK_ADMIN_CLIENT_SECRET = os.environ.get("KEYCLOAK_ADMIN_CLIENT_SECRET", "")
+
         # Comma-separated exact origins allowed to call /api/* from a browser, for example
         # "https://app.example.com". Empty (default): no CORS headers (same-origin setups).
         self.CORS_ALLOWED_ORIGINS = [

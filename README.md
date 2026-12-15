@@ -30,7 +30,7 @@ Health: `/healthz` (liveness), `/readyz` (runs `SELECT 1`).
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET | `/me` | Own profile; creates the row on the first call |
-| PATCH | `/me` | `display_name` (trimmed, not blank), `bio`, `status_text`, `locale`, `timezone`; only sent fields change |
+| PATCH | `/me` | `display_name` (trimmed, 1 to 64 characters, at least two words), `bio`, `status_text`, `locale`, `timezone`; only sent fields change. A new `display_name` is written to Keycloak first: 503 if that fails or is not configured |
 | DELETE | `/me` | Soft delete (204). Idempotent |
 | GET | `/{user_id}` | Public profile; 404 if missing or deleted |
 | POST | `/lookup` | `{ids}` (1 to 100); returns the public profiles found, omitting unknown and deleted ids |
@@ -44,7 +44,8 @@ The `username` (a lowercase copy of the token's `preferred_username`) is stored 
 updated on later `/me` and relation calls; if another user already has it, the old value stays and a warning is logged.
 No event is published for username changes. The relation endpoints use the same account rules as `/me` (a deleted caller
 gets 403 `account_deleted`; a missing profile row is created) and lock both users rows (`SELECT ... FOR UPDATE`) so
-opposite requests cannot both succeed. Blocking and relation events are not part of this slice.
+opposite requests cannot both succeed. Blocking is not part of this slice. A request and an accept write
+relation events (below); declining, cancelling and removing a contact write none.
 
 A deleted account gets `403` with `"error_code": "account_deleted"` on `GET`/`PATCH /me`, and lazy provisioning never
 recreates or revives it. Errors use the flask-smorest format (`code`, `status`, `message`); a few also carry a stable
@@ -52,19 +53,31 @@ recreates or revives it. Errors use the flask-smorest format (`code`, `status`, 
 
 Outbox rows (same transaction as the change, `aggregate_id` = the user id): `user.updated` with
 `{user_id, display_name}` when the display name actually changes, and `user.deleted` with
-`{user_id, deleted_at}`, once per account.
+`{user_id, deleted_at}`, once per account. Relation rows have `aggregate_id` = the user the event is for:
+`relation.requested` (a request was sent; for the receiver) and `relation.accepted` (for the original sender), each
+with the actor's id, display name and username from their profile row, and `recipient_user_ids`.
+Nothing is written when an accept changes nothing (already contacts), and **nothing for a decline**, on purpose.
+
+## Keycloak service account
+
+In the Keycloak admin console, realm `chat`: create a client `user-service` with Client authentication on and Service accounts roles on (nothing else), copy its secret from Credentials, and under Service account roles assign the `realm-management` roles `manage-users` and `view-users`. The secret goes into `keycloak.admin.clientSecret` of the Helm chart.
+
+The display name is the user's first and last name in Keycloak (the token's `name` claim), so a change needs both words. Account deletion works through the outbox: `DELETE /me` writes a `keycloak.user_delete_requested` row, and the relay deletes the user in Keycloak.
 
 ## Relay and backfill
 
-The relay publishes waiting `user.deleted` rows to the RabbitMQ exchange `chat.events`; `user.updated` rows are
-not published. It is a separate process from the same image, and exactly one must run:
+The relay publishes waiting `user.deleted`, `relation.requested` and `relation.accepted` rows to the RabbitMQ
+exchange `chat.events`; `user.updated` rows are not published. It also deletes the users of waiting
+`keycloak.user_delete_requested` rows in Keycloak (when the Keycloak settings are set), retrying while Keycloak is
+down. It is a separate process from the same image, and exactly one must run:
 
 ```bash
 python -m app.events.relay       # compose: the user-service-relay service
 ```
 
-A row is marked published only when the broker confirms that a queue took it, so until a consumer has declared its
-queue the relay logs a warning and retries. It also retries while RabbitMQ or the database is unavailable. The web
+A `user.deleted` row is marked published only when the broker confirms that a queue took it, so until a consumer has
+declared its queue the relay logs a warning and retries. The relation events are real-time: they are published without
+`mandatory`, so with no queue bound the broker discards them and they never hold up `user.deleted`. It also retries while RabbitMQ or the database is unavailable. The web
 app itself never connects to RabbitMQ.
 
 Accounts deleted before the outbox existed have no row. This writes the missing ones and is safe to repeat:
@@ -124,6 +137,7 @@ The report for `main` is published by CI to <https://vilu-chat.github.io/user-se
 | `KEYCLOAK_ISSUER` | Compared as a string with the token's `iss` |
 | `KEYCLOAK_JWKS_URL` | Where the signing keys are fetched |
 | `KEYCLOAK_AUDIENCE` | Expected `aud` |
+| `KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_ADMIN_CLIENT_ID`, `KEYCLOAK_ADMIN_CLIENT_SECRET` | Optional, all four or none (startup fails otherwise): the service account that renames and deletes users in Keycloak. `KEYCLOAK_BASE_URL` is the in-cluster address, for example `http://keycloak:8080`. Without them a name change answers 503 and deleted accounts stay in Keycloak (their requests wait in the outbox) |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional, per worker; default 3 and 2 |
 | `RABBITMQ_URL` | Relay only |
 | `RELAY_POLL_INTERVAL_SECONDS` | Optional; default 1 |
