@@ -20,6 +20,20 @@ PUBLISHED_VERSIONS = {
 DROP_WHEN_UNROUTABLE = frozenset({relation_service.RELATION_REQUESTED, relation_service.RELATION_ACCEPTED})
 
 
+def delete_next_user_in_keycloak(client) -> bool:
+    """Delete the user of the oldest waiting request in Keycloak and mark it done. Returns False when none is waiting.
+
+    Raises KeycloakError, leaving the row for the next attempt. A user that is already gone counts as deleted.
+    """
+    event = outbox_repo.next_unpublished([user_service.KEYCLOAK_DELETE_REQUESTED])
+    if event is None:
+        return False
+    client.delete_user(event.aggregate_id)
+    event.published_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return True
+
+
 def publish_next(publish: Callable[[dict], None]) -> bool:
     """Publish the oldest waiting event and mark it published. Returns False when nothing is waiting.
 

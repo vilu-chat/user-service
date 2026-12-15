@@ -54,6 +54,34 @@ def reset_data(app):
         db.session.commit()
 
 
+class FakeKeycloakAdmin:
+    def __init__(self):
+        self.renamed = []
+        self.deleted = []
+        self.failure = None
+
+    def rename_user(self, user_id, display_name):
+        self._fail_if_told_to()
+        self.renamed.append((user_id, display_name))
+
+    def delete_user(self, user_id):
+        self._fail_if_told_to()
+        self.deleted.append(user_id)
+
+    def _fail_if_told_to(self):
+        if self.failure is not None:
+            raise self.failure
+
+
+@pytest.fixture(autouse=True)
+def keycloak_admin(app):
+    """The Keycloak Admin API client, replaced by a fake that records calls; set .failure to make it raise."""
+    fake = FakeKeycloakAdmin()
+    app.extensions["keycloak_admin"] = fake
+    yield fake
+    app.extensions["keycloak_admin"] = None
+
+
 @pytest.fixture
 def client(app):
     return app.test_client()

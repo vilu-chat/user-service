@@ -45,7 +45,7 @@ def test_a_failed_publish_keeps_the_row_and_its_id(app, client, as_user, outbox)
             publish_all(app, refuse)
 
     assert attempts[0] == attempts[1]  # the same event again; the later one waits its turn
-    assert [e.published_at for e in outbox()] == [None, None]
+    assert [e.published_at for e in outbox("user.deleted")] == [None, None]
 
 
 def test_backfill_writes_missing_events_once(app, client, as_user, make_user, db_user, outbox):
@@ -59,7 +59,7 @@ def test_backfill_writes_missing_events_once(app, client, as_user, make_user, db
 
     events = {e.aggregate_id: e for e in outbox("user.deleted")}
     assert set(events) == {ANNA, CECILIA}
-    assert len(outbox()) == 2
+    assert len(outbox("user.deleted")) == 2
     assert events[ANNA].payload["user_id"] == str(ANNA)
     assert datetime.fromisoformat(events[ANNA].payload["deleted_at"]) == db_user(ANNA).deleted_at
     assert events[ANNA].payload["deleted_at"].endswith("+00:00")
@@ -78,7 +78,8 @@ def test_relation_events_are_published_in_order_with_user_deleted(app, client, a
     assert all(m["version"] == 1 for m in sent)
     assert sent[0]["data"]["recipient_user_ids"] == [str(BOB)]
     assert sent[1]["data"]["recipient_user_ids"] == [str(ANNA)]
-    assert [m["id"] for m in sent] == [str(e.event_id) for e in outbox() if e.event_type != "user.updated"]
+    published = [e for e in outbox() if e.event_type in outbox_service.PUBLISHED_VERSIONS]  # not the Keycloak row
+    assert [m["id"] for m in sent] == [str(e.event_id) for e in published]
 
 
 def test_only_real_time_events_may_be_dropped_when_unroutable():
