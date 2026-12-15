@@ -1,5 +1,7 @@
 import pytest
 
+from app.keycloak_admin import KeycloakError
+
 from tests.conftest import ANNA
 
 URL = "/api/v1/users/me"
@@ -10,14 +12,14 @@ def patch(client, as_user, body, user=ANNA, **claims):
 
 
 def test_patch_applies_only_the_fields_that_were_sent(client, as_user):
-    patch(client, as_user, {"display_name": "Anna", "bio": "Hello", "locale": "sv", "timezone": "Europe/Stockholm"})
+    patch(client, as_user, {"display_name": "Anna Berg", "bio": "Hello", "locale": "sv", "timezone": "Europe/Stockholm"})
 
     response = patch(client, as_user, {"status_text": "busy"})
     assert response.status_code == 200
     body = response.get_json()
     assert body["status_text"] == "busy"
     assert (body["display_name"], body["bio"], body["locale"], body["timezone"]) == (
-        "Anna",
+        "Anna Berg",
         "Hello",
         "sv",
         "Europe/Stockholm",
@@ -42,7 +44,7 @@ def test_display_name_is_trimmed(client, as_user):
     assert response.get_json()["display_name"] == "Anna B"
 
 
-@pytest.mark.parametrize("value", ["", " ", "\t\n ", "x" * 65, 123])
+@pytest.mark.parametrize("value", ["", " ", "\t\n ", "x" * 65, 123, "Anna"])
 def test_invalid_display_name_is_rejected_and_nothing_changes(client, as_user, value):
     client.get(URL, headers=as_user(ANNA, name="Original"))
     response = patch(client, as_user, {"display_name": value})
@@ -51,7 +53,7 @@ def test_invalid_display_name_is_rejected_and_nothing_changes(client, as_user, v
 
 
 def test_padding_does_not_count_towards_max_length(client, as_user):
-    assert patch(client, as_user, {"display_name": "  " + "x" * 64 + "  "}).status_code == 200
+    assert patch(client, as_user, {"display_name": "  " + "x" * 31 + " " + "y" * 32 + "  "}).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -108,9 +110,9 @@ def test_display_name_change_writes_one_user_updated_row(client, as_user, outbox
 
 
 def test_no_outbox_row_when_display_name_is_unchanged(client, as_user, outbox):
-    client.get(URL, headers=as_user(ANNA, name="Same"))
-    patch(client, as_user, {"display_name": "Same"})
-    patch(client, as_user, {"display_name": "  Same  "})  # equal after trimming
+    client.get(URL, headers=as_user(ANNA, name="Same Name"))
+    patch(client, as_user, {"display_name": "Same Name"})
+    patch(client, as_user, {"display_name": "  Same Name  "})  # equal after trimming
     assert outbox() == []
 
 
@@ -120,14 +122,55 @@ def test_no_outbox_row_when_other_fields_change(client, as_user, outbox):
 
 
 def test_mixed_patch_writes_one_row_per_actual_name_change(client, as_user, outbox):
-    client.get(URL, headers=as_user(ANNA, name="A"))
-    patch(client, as_user, {"display_name": "B", "bio": "x"})
-    patch(client, as_user, {"display_name": "B", "bio": "y"})  # same name again
-    patch(client, as_user, {"display_name": "C"})
-    assert [e.payload["display_name"] for e in outbox("user.updated")] == ["B", "C"]
+    client.get(URL, headers=as_user(ANNA, name="A A"))
+    patch(client, as_user, {"display_name": "B B", "bio": "x"})
+    patch(client, as_user, {"display_name": "B B", "bio": "y"})  # same name again
+    patch(client, as_user, {"display_name": "C C"})
+    assert [e.payload["display_name"] for e in outbox("user.updated")] == ["B B", "C C"]
 
 
 def test_failed_patch_writes_no_outbox_row(client, as_user, outbox):
-    client.get(URL, headers=as_user(ANNA, name="A"))
-    patch(client, as_user, {"display_name": "B", "bio": "x" * 501})
+    client.get(URL, headers=as_user(ANNA, name="A A"))
+    patch(client, as_user, {"display_name": "B B", "bio": "x" * 501})
     assert outbox() == []
+
+
+# --- the new name is written to Keycloak first
+
+
+def test_new_display_name_is_sent_to_keycloak(client, as_user, keycloak_admin):
+    client.get(URL, headers=as_user(ANNA, name="Old Name"))
+    patch(client, as_user, {"display_name": "  New Name  "})
+    assert keycloak_admin.renamed == [(ANNA, "New Name")]
+
+
+def test_keycloak_is_not_called_when_the_name_is_unchanged(client, as_user, keycloak_admin):
+    client.get(URL, headers=as_user(ANNA, name="Same Name"))
+    patch(client, as_user, {"display_name": "Same Name", "bio": "x"})
+    patch(client, as_user, {"bio": "y"})
+    assert keycloak_admin.renamed == []
+
+
+def test_keycloak_failure_changes_nothing_and_answers_503(client, as_user, keycloak_admin, outbox):
+    client.get(URL, headers=as_user(ANNA, name="Old Name"))
+    keycloak_admin.failure = KeycloakError("down")
+
+    response = patch(client, as_user, {"display_name": "New Name", "bio": "x"})
+
+    assert response.status_code == 503
+    body = client.get(URL, headers=as_user(ANNA)).get_json()
+    assert (body["display_name"], body["bio"]) == ("Old Name", None)
+    assert outbox() == []
+
+
+def test_without_a_keycloak_client_a_name_change_answers_503(app, client, as_user):
+    client.get(URL, headers=as_user(ANNA, name="Old Name"))
+    app.extensions["keycloak_admin"] = None
+    assert patch(client, as_user, {"display_name": "New Name"}).status_code == 503
+    assert patch(client, as_user, {"bio": "other fields still work"}).status_code == 200
+
+
+def test_the_name_must_have_a_first_and_a_last_name(client, as_user, keycloak_admin):
+    response = patch(client, as_user, {"display_name": "Madonna"})
+    assert response.status_code == 422
+    assert keycloak_admin.renamed == []

@@ -7,8 +7,26 @@ from jwt import PyJWKClient
 from app.config import Config
 from app.errors import register_error_handlers
 from app.extensions import api, db, migrate
+from app.keycloak_admin import KeycloakAdminClient
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
+
+
+def _keycloak_admin_client(config) -> KeycloakAdminClient | None:
+    settings = [
+        config["KEYCLOAK_BASE_URL"],
+        config["KEYCLOAK_REALM"],
+        config["KEYCLOAK_ADMIN_CLIENT_ID"],
+        config["KEYCLOAK_ADMIN_CLIENT_SECRET"],
+    ]
+    if not any(settings):
+        return None
+    if not all(settings):
+        raise RuntimeError(
+            "KEYCLOAK_BASE_URL, KEYCLOAK_REALM, KEYCLOAK_ADMIN_CLIENT_ID and KEYCLOAK_ADMIN_CLIENT_SECRET "
+            "must be set together"
+        )
+    return KeycloakAdminClient(*settings)
 
 
 def create_app() -> Flask:
@@ -34,6 +52,7 @@ def create_app() -> Flask:
 
     # Fetches and caches the JWKS lazily (first token), and refetches once on an unknown kid.
     app.extensions["jwk_client"] = PyJWKClient(app.config["KEYCLOAK_JWKS_URL"])
+    app.extensions["keycloak_admin"] = _keycloak_admin_client(app.config)
 
     from app import models  # noqa: F401  (registers models with db.metadata)
     from app.blueprints.health import blp as health_blp

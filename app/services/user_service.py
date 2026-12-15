@@ -2,17 +2,20 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
+from flask import current_app
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from app.errors import AccountDeletedError, NotFoundError
+from app.errors import AccountDeletedError, NotFoundError, ServiceUnavailableError
 from app.extensions import db
+from app.keycloak_admin import KeycloakError
 from app.models import OutboxEvent, User
 from app.repositories import outbox_repo, user_repo
-from app.schemas import UserDeletedDataSchema, UserUpdatedDataSchema
+from app.schemas import KeycloakDeleteRequestedDataSchema, UserDeletedDataSchema, UserUpdatedDataSchema
 
 logger = logging.getLogger(__name__)
 
 USER_DELETED = "user.deleted"
+KEYCLOAK_DELETE_REQUESTED = "keycloak.user_delete_requested"
 DEFAULT_DISPLAY_NAME = "User"
 DISPLAY_NAME_MAX = 64
 
@@ -92,11 +95,27 @@ def get_or_create_me(user_id: uuid.UUID, name_claim=None, username_claim=None) -
     return user
 
 
+def _rename_in_keycloak(user_id: uuid.UUID, display_name: str) -> None:
+    client = current_app.extensions["keycloak_admin"]
+    if client is None:
+        raise ServiceUnavailableError("Changing your name is not available right now.")
+    try:
+        client.rename_user(user_id, display_name)
+    except KeycloakError:
+        logger.warning("Could not rename user %s in Keycloak", user_id, exc_info=True)
+        raise ServiceUnavailableError("Your name could not be changed right now. Try again later.") from None
+
+
 def update_me(user_id: uuid.UUID, name_claim, data: dict, username_claim=None) -> User:
-    """Apply only the fields present in `data`. Writes user.updated when display_name changes."""
+    """Apply only the fields present in `data`. A new display_name goes to Keycloak first, then writes user.updated.
+
+    If the commit fails after Keycloak accepted the name, the next attempt sends the same name again.
+    """
     user = get_or_create_me(user_id, name_claim, username_claim)
 
     display_name_changed = "display_name" in data and data["display_name"] != user.display_name
+    if display_name_changed:
+        _rename_in_keycloak(user.id, data["display_name"])
     for field, value in data.items():
         setattr(user, field, value)
 
@@ -124,7 +143,13 @@ def delete_me(user_id: uuid.UUID, name_claim=None, username_claim=None) -> None:
 
     user.deleted_at = datetime.now(timezone.utc)
     _add_deleted_event(user)
+    _add_keycloak_delete_request(user)
     db.session.commit()
+
+
+def _add_keycloak_delete_request(user: User) -> None:
+    payload = KeycloakDeleteRequestedDataSchema().dump({"user_id": user.id})
+    outbox_repo.add(OutboxEvent(aggregate_id=user.id, event_type=KEYCLOAK_DELETE_REQUESTED, payload=payload))
 
 
 def _add_deleted_event(user: User) -> None:

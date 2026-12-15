@@ -44,8 +44,7 @@ def test_delete_writes_one_user_deleted_row(client, as_user, db_user, outbox):
     make_user(client, as_user)
     client.delete(ME, headers=as_user(ANNA))
 
-    (event,) = outbox()
-    assert event.event_type == "user.deleted"
+    (event,) = outbox("user.deleted")
     assert str(event.aggregate_id) == str(ANNA)
     assert isinstance(event.event_id, uuid.UUID)
     assert set(event.payload) == {"user_id", "deleted_at"}  # no personal data
@@ -77,7 +76,7 @@ def test_deleted_user_is_not_recreated_or_revived_by_lazy_provisioning(app, clie
 
     for _ in range(3):
         assert_account_deleted(client.get(ME, headers=as_user(ANNA, name="Anna Again")))
-    assert_account_deleted(client.patch(ME, json={"display_name": "New"}, headers=as_user(ANNA)))
+    assert_account_deleted(client.patch(ME, json={"display_name": "New Name"}, headers=as_user(ANNA)))
 
     with app.app_context():
         assert db.session.scalar(select(func.count()).select_from(User)) == 1
@@ -160,5 +159,48 @@ def test_every_outbox_row_gets_its_own_event_id(client, as_user, outbox):
     client.delete(ME, headers=as_user(ANNA))
 
     events = outbox()
-    assert [e.event_type for e in events] == ["user.updated", "user.deleted"]
-    assert len({e.event_id for e in events}) == 2
+    assert [e.event_type for e in events] == ["user.updated", "user.deleted", "keycloak.user_delete_requested"]
+    assert len({e.event_id for e in events}) == 3
+
+
+def test_delete_writes_one_keycloak_delete_request(client, as_user, outbox):
+    make_user(client, as_user)
+    client.delete(ME, headers=as_user(ANNA))
+    client.delete(ME, headers=as_user(ANNA))
+
+    (request,) = outbox("keycloak.user_delete_requested")
+    assert str(request.aggregate_id) == str(ANNA)
+    assert request.payload == {"user_id": str(ANNA)}
+    assert request.published_at is None
+
+
+def test_the_request_deletes_the_user_in_keycloak_once(app, client, as_user, keycloak_admin, outbox):
+    from app.services import outbox_service
+
+    make_user(client, as_user)
+    client.delete(ME, headers=as_user(ANNA))
+
+    with app.app_context():
+        assert outbox_service.delete_next_user_in_keycloak(keycloak_admin) is True
+        assert outbox_service.delete_next_user_in_keycloak(keycloak_admin) is False
+
+    assert keycloak_admin.deleted == [ANNA]
+    assert outbox("keycloak.user_delete_requested")[0].published_at is not None
+    assert outbox("user.deleted")[0].published_at is None
+
+
+def test_a_failed_keycloak_delete_keeps_the_request_for_a_retry(app, client, as_user, keycloak_admin, outbox):
+    from app.keycloak_admin import KeycloakError
+    from app.services import outbox_service
+
+    make_user(client, as_user)
+    client.delete(ME, headers=as_user(ANNA))
+    keycloak_admin.failure = KeycloakError("down")
+
+    with app.app_context(), pytest.raises(KeycloakError):
+        outbox_service.delete_next_user_in_keycloak(keycloak_admin)
+    assert outbox("keycloak.user_delete_requested")[0].published_at is None
+
+    keycloak_admin.failure = None
+    with app.app_context():
+        assert outbox_service.delete_next_user_in_keycloak(keycloak_admin) is True
