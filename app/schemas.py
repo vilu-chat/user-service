@@ -85,6 +85,20 @@ class UserDeletedDataSchema(Schema):
     deleted_at = fields.DateTime(required=True)
 
 
+class RelationRequestedDataSchema(Schema):
+    from_user_id = fields.UUID(required=True)
+    from_display_name = fields.String(required=True)
+    from_username = fields.String(allow_none=True)
+    recipient_user_ids = fields.List(fields.UUID(), required=True)  # the user who received the request
+
+
+class RelationAcceptedDataSchema(Schema):
+    by_user_id = fields.UUID(required=True)  # who accepted
+    by_display_name = fields.String(required=True)
+    by_username = fields.String(allow_none=True)
+    recipient_user_ids = fields.List(fields.UUID(), required=True)  # the user who sent the request
+
+
 class EventEnvelopeSchema(Schema):  # what is published to RabbitMQ (docs/events.md)
     id = fields.UUID(required=True)
     type = fields.String(required=True)

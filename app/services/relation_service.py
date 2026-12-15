@@ -8,9 +8,13 @@ from sqlalchemy.exc import IntegrityError
 
 from app.errors import ConflictError, InvalidRequestError, NotFoundError
 from app.extensions import db
-from app.models import User, UserRelation
-from app.repositories import relation_repo, user_repo
+from app.models import OutboxEvent, User, UserRelation
+from app.repositories import outbox_repo, relation_repo, user_repo
+from app.schemas import RelationAcceptedDataSchema, RelationRequestedDataSchema
 from app.services import user_service
+
+RELATION_REQUESTED = "relation.requested"
+RELATION_ACCEPTED = "relation.accepted"
 
 
 def _encode_cursor(created_at: datetime, other_user_id: uuid.UUID) -> str:
@@ -81,7 +85,7 @@ def list_mine(
 
 
 def send(user_id: uuid.UUID, other_user_id: uuid.UUID, name_claim=None, username_claim=None) -> dict:
-    user_service.get_or_create_me(user_id, name_claim, username_claim)
+    me = user_service.get_or_create_me(user_id, name_claim, username_claim)
     if other_user_id == user_id:
         raise InvalidRequestError("You cannot send a request to yourself.")
     other = _lock(user_id, other_user_id)
@@ -97,11 +101,28 @@ def send(user_id: uuid.UUID, other_user_id: uuid.UUID, name_claim=None, username
 
     try:
         relation = relation_repo.add(UserRelation(user_id=user_id, other_user_id=other_user_id, kind="pending"))
+        _add_event(
+            RELATION_REQUESTED,
+            recipient_id=other_user_id,
+            payload=RelationRequestedDataSchema().dump(
+                {
+                    "from_user_id": me.id,
+                    "from_display_name": me.display_name,
+                    "from_username": me.username,
+                    "recipient_user_ids": [other_user_id],
+                }
+            ),
+        )
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         raise _conflict("A relation with this user already exists.") from None
     return _item(relation, other, "outgoing")
+
+
+def _add_event(event_type: str, recipient_id: uuid.UUID, payload: dict) -> None:
+    """Written in the caller's transaction. aggregate_id is the user the event is for."""
+    outbox_repo.add(OutboxEvent(aggregate_id=recipient_id, event_type=event_type, payload=payload))
 
 
 def _conflict(message: str) -> ConflictError:
@@ -110,7 +131,7 @@ def _conflict(message: str) -> ConflictError:
 
 
 def accept(user_id: uuid.UUID, other_user_id: uuid.UUID, name_claim=None, username_claim=None) -> dict:
-    user_service.get_or_create_me(user_id, name_claim, username_claim)
+    me = user_service.get_or_create_me(user_id, name_claim, username_claim)
     if other_user_id == user_id:
         raise NotFoundError("No request from this user.")
     other = _lock(user_id, other_user_id)
@@ -130,6 +151,18 @@ def accept(user_id: uuid.UUID, other_user_id: uuid.UUID, name_claim=None, userna
         own.kind = "contact"
     else:
         own = relation_repo.add(UserRelation(user_id=user_id, other_user_id=other_user_id, kind="contact"))
+    _add_event(
+        RELATION_ACCEPTED,
+        recipient_id=other_user_id,
+        payload=RelationAcceptedDataSchema().dump(
+            {
+                "by_user_id": me.id,
+                "by_display_name": me.display_name,
+                "by_username": me.username,
+                "recipient_user_ids": [other_user_id],
+            }
+        ),
+    )
     db.session.commit()
     return _item(own, other, None)
 

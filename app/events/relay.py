@@ -81,7 +81,8 @@ class Relay:
                 logger.debug("Closing the RabbitMQ connection failed", exc_info=True)
 
     def _publish(self, message: dict) -> None:
-        """Raises unless the broker confirms that a queue took the message."""
+        """Raises unless the broker confirms the message. Unless the type may be dropped when no queue is
+        bound (real-time events), the confirm also means that a queue took it."""
         self._channel.basic_publish(
             exchange=EXCHANGE,
             routing_key=message["type"],
@@ -92,7 +93,7 @@ class Relay:
                 message_id=message["id"],
                 type=message["type"],
             ),
-            mandatory=True,
+            mandatory=message["type"] not in outbox_service.DROP_WHEN_UNROUTABLE,
         )
         logger.info("Published %s %s", message["type"], message["id"])
 

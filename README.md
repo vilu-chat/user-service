@@ -44,7 +44,8 @@ The `username` (a lowercase copy of the token's `preferred_username`) is stored 
 updated on later `/me` and relation calls; if another user already has it, the old value stays and a warning is logged.
 No event is published for username changes. The relation endpoints use the same account rules as `/me` (a deleted caller
 gets 403 `account_deleted`; a missing profile row is created) and lock both users rows (`SELECT ... FOR UPDATE`) so
-opposite requests cannot both succeed. Blocking and relation events are not part of this slice.
+opposite requests cannot both succeed. Blocking is not part of this slice. A request and an accept write
+relation events (below); declining, cancelling and removing a contact write none.
 
 A deleted account gets `403` with `"error_code": "account_deleted"` on `GET`/`PATCH /me`, and lazy provisioning never
 recreates or revives it. Errors use the flask-smorest format (`code`, `status`, `message`); a few also carry a stable
@@ -52,19 +53,23 @@ recreates or revives it. Errors use the flask-smorest format (`code`, `status`, 
 
 Outbox rows (same transaction as the change, `aggregate_id` = the user id): `user.updated` with
 `{user_id, display_name}` when the display name actually changes, and `user.deleted` with
-`{user_id, deleted_at}`, once per account.
+`{user_id, deleted_at}`, once per account. Relation rows have `aggregate_id` = the user the event is for:
+`relation.requested` (a request was sent; for the receiver) and `relation.accepted` (for the original sender), each
+with the actor's id, display name and username from their profile row, and `recipient_user_ids`.
+Nothing is written when an accept changes nothing (already contacts), and **nothing for a decline**, on purpose.
 
 ## Relay and backfill
 
-The relay publishes waiting `user.deleted` rows to the RabbitMQ exchange `chat.events`; `user.updated` rows are
-not published. It is a separate process from the same image, and exactly one must run:
+The relay publishes waiting `user.deleted`, `relation.requested` and `relation.accepted` rows to the RabbitMQ
+exchange `chat.events`; `user.updated` rows are not published. It is a separate process from the same image, and exactly one must run:
 
 ```bash
 python -m app.events.relay       # compose: the user-service-relay service
 ```
 
-A row is marked published only when the broker confirms that a queue took it, so until a consumer has declared its
-queue the relay logs a warning and retries. It also retries while RabbitMQ or the database is unavailable. The web
+A `user.deleted` row is marked published only when the broker confirms that a queue took it, so until a consumer has
+declared its queue the relay logs a warning and retries. The relation events are real-time: they are published without
+`mandatory`, so with no queue bound the broker discards them and they never hold up `user.deleted`. It also retries while RabbitMQ or the database is unavailable. The web
 app itself never connects to RabbitMQ.
 
 Accounts deleted before the outbox existed have no row. This writes the missing ones and is safe to repeat:

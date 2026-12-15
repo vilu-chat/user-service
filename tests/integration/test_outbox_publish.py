@@ -63,3 +63,24 @@ def test_backfill_writes_missing_events_once(app, client, as_user, make_user, db
     assert events[ANNA].payload["user_id"] == str(ANNA)
     assert datetime.fromisoformat(events[ANNA].payload["deleted_at"]) == db_user(ANNA).deleted_at
     assert events[ANNA].payload["deleted_at"].endswith("+00:00")
+
+
+def test_relation_events_are_published_in_order_with_user_deleted(app, client, as_user, make_user, outbox):
+    make_user(BOB, username="bob")
+    client.put(f"/api/v1/users/me/relations/{BOB}", headers=as_user(ANNA))
+    client.post(f"/api/v1/users/me/relations/{ANNA}/accept", headers=as_user(BOB))
+    client.delete(ME, headers=as_user(CECILIA))
+    sent = []
+
+    assert publish_all(app, sent.append) == 3
+
+    assert [m["type"] for m in sent] == ["relation.requested", "relation.accepted", "user.deleted"]
+    assert all(m["version"] == 1 for m in sent)
+    assert sent[0]["data"]["recipient_user_ids"] == [str(BOB)]
+    assert sent[1]["data"]["recipient_user_ids"] == [str(ANNA)]
+    assert [m["id"] for m in sent] == [str(e.event_id) for e in outbox() if e.event_type != "user.updated"]
+
+
+def test_only_real_time_events_may_be_dropped_when_unroutable():
+    # user.deleted must wait for its consumer; the relation events are only worth something right away.
+    assert outbox_service.DROP_WHEN_UNROUTABLE == {"relation.requested", "relation.accepted"}
