@@ -13,7 +13,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.events.relay import EXCHANGE, Relay
 from app.repositories import outbox_repo
-from tests.conftest import ANNA, BOB
+from tests.conftest import ANNA, BOB, CECILIA
 
 ME = "/api/v1/users/me"
 QUEUE = "test.user-events"
@@ -102,7 +102,7 @@ def test_relation_events_are_dropped_while_user_deleted_keeps_waiting(
     client, as_user, make_user, outbox, channel, rabbitmq_url, run_relay
 ):
     make_user(BOB, username="bob")
-    client.put(f"/api/v1/users/me/relations/{BOB}", headers=as_user(ANNA))  # relation.requested
+    client.put(f"/api/v1/users/me/relations/{BOB}", headers=as_user(CECILIA))  # relation.requested
     client.delete(ME, headers=as_user(ANNA))  # user.deleted, behind it in the outbox
     channel.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)  # no queue is bound
     thread = run_relay(rabbitmq_url)
