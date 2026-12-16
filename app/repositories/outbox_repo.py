@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, delete, or_, select
 
 from app.extensions import db
 from app.models import OutboxEvent
@@ -27,3 +27,22 @@ def exists(aggregate_id: uuid.UUID, event_type: str) -> bool:
         OutboxEvent.aggregate_id == aggregate_id, OutboxEvent.event_type == event_type
     )
     return db.session.scalar(query.limit(1)) is not None
+
+
+def delete_with_profile_of(user_id: uuid.UUID) -> None:
+    """Delete the rows whose payload copied this user's display name or username, published or not."""
+    db.session.execute(
+        delete(OutboxEvent).where(
+            or_(
+                and_(OutboxEvent.event_type == "user.updated", OutboxEvent.aggregate_id == user_id),
+                and_(
+                    OutboxEvent.event_type == "relation.requested",
+                    OutboxEvent.payload["from_user_id"].astext == str(user_id),
+                ),
+                and_(
+                    OutboxEvent.event_type == "relation.accepted",
+                    OutboxEvent.payload["by_user_id"].astext == str(user_id),
+                ),
+            )
+        )
+    )
