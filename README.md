@@ -31,7 +31,7 @@ Health: `/healthz` (liveness), `/readyz` (runs `SELECT 1`).
 | --- | --- | --- |
 | GET | `/me` | Own profile; creates the row on the first call |
 | PATCH | `/me` | `display_name` (trimmed, 1 to 64 characters, at least two words), `bio`, `status_text`, `locale`, `timezone`; only sent fields change. A new `display_name` is written to Keycloak first: 503 if that fails or is not configured |
-| DELETE | `/me` | Soft delete (204). Idempotent |
+| DELETE | `/me` | Soft delete and erase the profile (204). Idempotent |
 | GET | `/{user_id}` | Public profile; 404 if missing or deleted |
 | POST | `/lookup` | `{ids}` (1 to 100); returns the public profiles found, omitting unknown and deleted ids |
 | GET | `/search` | `?q=` (trimmed, lowercased, 3 to 64 chars, else 422) and `?limit=` (default and max 20): users whose username starts with `q`, ordered by username, no cursor. Leaves out the caller, deleted users and users without a username |
@@ -48,7 +48,8 @@ opposite requests cannot both succeed. Blocking is not part of this slice. A req
 relation events (below); declining, cancelling and removing a contact write none.
 
 A deleted account gets `403` with `"error_code": "account_deleted"` on `GET`/`PATCH /me`, and lazy provisioning never
-recreates or revives it. Errors use the flask-smorest format (`code`, `status`, `message`); a few also carry a stable
+recreates or revives it. Deleting keeps only the id and `deleted_at`: the display name becomes `Deleted user`, the other
+profile fields are cleared, contacts and friend requests are removed, and outbox rows that copied the name or username are removed. Errors use the flask-smorest format (`code`, `status`, `message`); a few also carry a stable
 `error_code`.
 
 Outbox rows (same transaction as the change, `aggregate_id` = the user id): `user.updated` with

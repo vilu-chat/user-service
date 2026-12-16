@@ -11,11 +11,11 @@ def test_me_without_claim_has_null_username(client, as_user):
     assert body["username"] is None
 
 
-def test_patch_and_delete_also_sync(client, as_user, db_user):
+def test_patch_syncs_and_delete_erases(client, as_user, db_user):
     client.patch("/api/v1/users/me", json={"bio": "x"}, headers=as_user(ANNA, preferred_username="anna"))
     assert db_user(ANNA).username == "anna"
     client.delete("/api/v1/users/me", headers=as_user(BOB, preferred_username="bob"))
-    assert db_user(BOB).username == "bob"
+    assert db_user(BOB).username is None  # deleting erases it instead
 
 
 def test_taken_username_does_not_fail_the_request(client, as_user, db_user):

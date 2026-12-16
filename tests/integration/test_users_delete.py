@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from tests.conftest import ANNA, BOB
+from tests.conftest import ANNA, BOB, CECILIA
 
 ME = "/api/v1/users/me"
 
@@ -82,7 +82,7 @@ def test_deleted_user_is_not_recreated_or_revived_by_lazy_provisioning(app, clie
         assert db.session.scalar(select(func.count()).select_from(User)) == 1
     user = db_user(ANNA)
     assert user.deleted_at == deleted_at
-    assert user.display_name == "Anna"
+    assert user.display_name == "Deleted user"
 
 
 def test_deleted_user_is_gone_from_get_by_id_and_lookup(client, as_user):
@@ -159,8 +159,8 @@ def test_every_outbox_row_gets_its_own_event_id(client, as_user, outbox):
     client.delete(ME, headers=as_user(ANNA))
 
     events = outbox()
-    assert [e.event_type for e in events] == ["user.updated", "user.deleted", "keycloak.user_delete_requested"]
-    assert len({e.event_id for e in events}) == 3
+    assert [e.event_type for e in events] == ["user.deleted", "keycloak.user_delete_requested"]
+    assert len({e.event_id for e in events}) == 2
 
 
 def test_delete_writes_one_keycloak_delete_request(client, as_user, outbox):
@@ -204,3 +204,48 @@ def test_a_failed_keycloak_delete_keeps_the_request_for_a_retry(app, client, as_
     keycloak_admin.failure = None
     with app.app_context():
         assert outbox_service.delete_next_user_in_keycloak(keycloak_admin) is True
+
+
+def test_delete_erases_the_profile(client, as_user, db_user):
+    make_user(client, as_user)
+    client.patch(ME, json={"bio": "Hi, I am Anna"}, headers=as_user(ANNA))
+    client.delete(ME, headers=as_user(ANNA))
+
+    user = db_user(ANNA)
+    assert user.display_name == "Deleted user"
+    assert user.username is None
+    assert user.bio is None
+
+
+def test_delete_removes_outbox_rows_that_copied_the_profile(client, as_user, outbox):
+    make_user(client, as_user)
+    client.get(ME, headers=as_user(BOB, name="Bob B", preferred_username="bob"))
+    assert client.put(f"{ME}/relations/{BOB}", headers=as_user(ANNA)).status_code == 201
+    client.patch(ME, json={"display_name": "Anna A"}, headers=as_user(ANNA))
+
+    client.delete(ME, headers=as_user(ANNA))
+
+    assert [e.event_type for e in outbox()] == ["user.deleted", "keycloak.user_delete_requested"]
+
+
+def test_delete_removes_contacts_and_requests_in_both_directions(app, client, as_user):
+    from sqlalchemy import select
+
+    from app.extensions import db
+    from app.models import UserRelation
+
+    anna = as_user(ANNA)
+    bob = as_user(BOB, name="Bob B", preferred_username="bob")
+    cecilia = as_user(CECILIA, name="Cecilia C", preferred_username="cecilia")
+    for headers in (anna, bob, cecilia):
+        assert client.get(ME, headers=headers).status_code == 200
+    client.put(f"{ME}/relations/{BOB}", headers=anna)
+    assert client.post(f"{ME}/relations/{ANNA}/accept", headers=bob).status_code == 200  # contacts
+    assert client.put(f"{ME}/relations/{ANNA}", headers=cecilia).status_code == 201  # incoming request
+    assert client.put(f"{ME}/relations/{CECILIA}", headers=bob).status_code == 201  # not Anna's
+
+    client.delete(ME, headers=anna)
+
+    with app.app_context():
+        rows = db.session.scalars(select(UserRelation)).all()
+        assert [(row.user_id, row.other_user_id) for row in rows] == [(BOB, CECILIA)]

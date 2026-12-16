@@ -77,7 +77,7 @@ def test_deleted_rows_are_not_updated(app):
         user_service.delete_me(user_id, "Anna", "anna")
         user = db.session.get(User, user_id)
         assert user_service.sync_username(user, "changed") is False
-        assert _username(user_id) == "anna"
+        assert _username(user_id) is None  # erased on deletion, and not copied back
 
 
 def test_username_change_publishes_no_event(app, outbox):

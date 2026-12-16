@@ -9,7 +9,7 @@ from app.errors import AccountDeletedError, NotFoundError, ServiceUnavailableErr
 from app.extensions import db
 from app.keycloak_admin import KeycloakError
 from app.models import OutboxEvent, User
-from app.repositories import outbox_repo, user_repo
+from app.repositories import outbox_repo, relation_repo, user_repo
 from app.schemas import KeycloakDeleteRequestedDataSchema, UserDeletedDataSchema, UserUpdatedDataSchema
 
 logger = logging.getLogger(__name__)
@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 USER_DELETED = "user.deleted"
 KEYCLOAK_DELETE_REQUESTED = "keycloak.user_delete_requested"
 DEFAULT_DISPLAY_NAME = "User"
+DELETED_DISPLAY_NAME = "Deleted user"
 DISPLAY_NAME_MAX = 64
 
 
@@ -127,9 +128,9 @@ def update_me(user_id: uuid.UUID, name_claim, data: dict, username_claim=None) -
 
 
 def delete_me(user_id: uuid.UUID, name_claim=None, username_claim=None) -> None:
-    """Soft delete. Idempotent: deleting an already deleted account changes nothing.
+    """Soft delete and erase the profile. Idempotent: deleting an already deleted account changes nothing.
 
-    deleted_at and the user.deleted outbox row are committed together, and only once per account.
+    The row stays (id and deleted_at), so the account cannot be recreated. The erasure, deleted_at and the user.deleted outbox row are committed together, and only once per account.
     """
     # A caller who never used the service gets a row first, so the deletion sticks and
     # lazy provisioning cannot create a fresh profile for them later.
@@ -139,12 +140,24 @@ def delete_me(user_id: uuid.UUID, name_claim=None, username_claim=None) -> None:
     if user.deleted_at is not None:
         db.session.rollback()  # nothing to change; release the lock
         return
-    sync_username(user, username_claim)
-
     user.deleted_at = datetime.now(timezone.utc)
+    _erase_profile(user)
     _add_deleted_event(user)
     _add_keycloak_delete_request(user)
     db.session.commit()
+
+
+def _erase_profile(user: User) -> None:
+    """Remove the personal data from the row and from the outbox rows that copied it (GDPR Article 17)."""
+    user.display_name = DELETED_DISPLAY_NAME
+    user.username = None
+    user.bio = None
+    user.status_text = None
+    user.avatar_key = None
+    user.locale = None
+    user.timezone = None
+    outbox_repo.delete_with_profile_of(user.id)
+    relation_repo.delete_all_for(user.id)
 
 
 def _add_keycloak_delete_request(user: User) -> None:

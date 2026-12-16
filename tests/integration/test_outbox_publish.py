@@ -17,7 +17,7 @@ def publish_all(app, publish):
 
 
 def test_publishes_user_deleted_in_order_and_skips_other_types(app, client, as_user, outbox):
-    client.patch(ME, json={"display_name": "Anna A"}, headers=as_user(ANNA))  # writes user.updated
+    client.patch(ME, json={"display_name": "Cecilia C"}, headers=as_user(CECILIA))  # writes user.updated
     client.delete(ME, headers=as_user(BOB))
     client.delete(ME, headers=as_user(ANNA))
     sent = []

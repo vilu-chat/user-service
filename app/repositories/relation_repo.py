@@ -55,3 +55,10 @@ def list_page(
         query = query.where(tuple_(UserRelation.created_at, User.id) < tuple_(*after))
     rows = db.session.execute(query.order_by(UserRelation.created_at.desc(), User.id.desc()).limit(limit))
     return [(relation, other) for relation, other in rows]
+
+
+def delete_all_for(user_id: uuid.UUID) -> None:
+    """Every row the user is part of, on either side."""
+    db.session.execute(
+        delete(UserRelation).where(or_(UserRelation.user_id == user_id, UserRelation.other_user_id == user_id))
+    )
